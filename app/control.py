@@ -476,9 +476,13 @@ def pace_charge(now: datetime, window: Window, soc: float, target: int, rated_kw
     left_h = (deadline - now).total_seconds() / 3600
 
     if lock and current_w and not window.prices:
-        # The aim hasn't changed since this rate was set: keep it, whatever the live readings say.
-        power = min(current_w, cap_w)
-        return {"power": power, "kind": "even", "finish": now + timedelta(hours=need_wh / power), "deadline": deadline}
+        # The aim hasn't changed since this rate was set: keep it, unless at this rate the
+        # target would now be missed (a few minutes before the window ends). Then step up once.
+        hard = window.end - min(timedelta(minutes=HARD_END_MIN), length / 4)
+        if now + timedelta(hours=need_wh / min(current_w, cap_w)) <= hard:
+            power = min(current_w, cap_w)
+            return {"power": power, "kind": "even", "finish": now + timedelta(hours=need_wh / power), "deadline": deadline}
+        current_w = None
 
     def full() -> dict:
         return {"power": cap_w, "kind": "full", "finish": now + timedelta(hours=need_wh / cap_w), "deadline": deadline}

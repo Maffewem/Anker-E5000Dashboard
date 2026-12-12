@@ -765,10 +765,10 @@ def test_controller_paces_logs_once_and_respects_live_guard(monkeypatch):
     notes = [e["text"] for e in ctl.log if e["text"].startswith("Pacing the charge")]
     asyncio.run(ctl.tick(IN + timedelta(seconds=15)))
     assert [e["text"] for e in ctl.log if e["text"].startswith("Pacing the charge")] == notes and len(notes) == 1
-    # later on the rate is held: the aim hasn't changed, so the speed doesn't either
+    # the held rate would now miss the target: it steps up (here, flat out) and says so
     asyncio.run(ctl.tick(datetime(2026, 10, 10, 4, 0, tzinfo=UTC)))
-    assert ctl.pace["kind"] == "even" and ctl.pace["power_w"] == 1000
-    assert ctl.status()["pace"]["kind"] == "even"
+    assert ctl.pace["kind"] == "full" and any("behind schedule" in e["text"] for e in ctl.log)
+    assert ctl.status()["pace"]["kind"] == "full"
 
 
 def test_pace_holds_a_recent_setpoint_unless_well_off_pace():
@@ -1004,3 +1004,10 @@ def test_a_reached_target_is_not_charged_again_until_the_target_changes():
     ctl.settings = replace(ctl.settings, charge_target_soc=98)  # the user raised it: charge again
     asyncio.run(ctl.tick(IN))
     assert ctl.action == CHARGE
+
+
+def test_a_held_rate_only_steps_up_when_it_would_miss_the_window():
+    ok = pace_charge(IN, PACE_WINDOW, 20, 80, 5.0, 2500, 45, current_w=1000, lock=True)["power"]
+    assert ok == 1000  # still gets there: untouched
+    up = pace_charge(IN, PACE_WINDOW, 20, 80, 5.0, 2500, 45, current_w=300, lock=True)["power"]
+    assert up > 300  # would miss the window: one step up
