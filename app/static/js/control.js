@@ -56,6 +56,7 @@ function renderControl(c) {
     $("control-happy").checked = t.charge_happy;
     $("control-pace").checked = t.pace_charge;
     $("control-pace-margin").value = t.pace_margin_min;
+    $("control-trickle").checked = t.trickle_charge;
     $("control-guard-always").checked = t.guard_always;
     $("control-guard-sessions").checked = t.guard_sessions;
     $("control-guard-bias").value = t.guard_bias_w;
@@ -439,7 +440,7 @@ async function saveControl(changes = {}) {
       enabled: t.enabled, hold_cheap: t.hold_cheap, grid_charge: t.grid_charge, charge_dispatch: t.charge_dispatch,
       charge_happy: t.charge_happy, happy_hours: happyHours,
       auto_balance: t.auto_balance, balance_days: t.balance_days,
-      pace_charge: t.pace_charge, pace_margin_min: t.pace_margin_min,
+      pace_charge: t.pace_charge, pace_margin_min: t.pace_margin_min, trickle_charge: t.trickle_charge, trickle_w: t.trickle_w,
       guard_sessions: t.guard_sessions, guard_always: t.guard_always, guard_bias_w: t.guard_bias_w, guard_extra_w: t.guard_extra_w, guard_window_min: t.guard_window_min,
       charge_power_w: t.charge_power_w, charge_target_soc: t.charge_target_soc,
       schedules, ...changes,
@@ -545,7 +546,7 @@ $("control-form").addEventListener("submit", async (e) => {
     hold_cheap: $("control-hold").checked, grid_charge: $("control-charge").checked, charge_dispatch: $("control-dispatch").checked,
     charge_happy: $("control-happy").checked,
     auto_balance: $("control-balance").checked, balance_days: Number($("control-balance-days").value) || 28,
-    pace_charge: $("control-pace").checked, pace_margin_min: Number($("control-pace-margin").value) || 45,
+    trickle_charge: $("control-trickle").checked, trickle_w: 30, pace_charge: $("control-pace").checked, pace_margin_min: Number($("control-pace-margin").value) || 45,
     guard_sessions: $("control-guard-sessions").checked, guard_always: $("control-guard-always").checked, guard_bias_w: Number($("control-guard-bias").value) || 0,
     guard_extra_w: Number($("control-guard-extra").value) || 0, guard_window_min: Number($("control-guard-window").value) || 5,
     charge_power_w: Number($("control-power").value) || 1500, charge_target_soc: Number($("control-target").value) || DEFAULT_TARGET,

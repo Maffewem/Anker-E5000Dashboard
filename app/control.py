@@ -184,6 +184,8 @@ class ControlSettings:
     schedules: tuple[Schedule, ...] = ()  # your own windows; they win over cheap hours
     pace_charge: bool = False  # spread a charge over its window instead of charging flat out and then sitting full
     pace_margin_min: int = DEFAULT_PACE_MARGIN  # a paced charge aims to be done this long before the window ends
+    trickle_charge: bool = False  # once a charge window has reached its target, feed the battery a small steady charge to cover its idle use
+    trickle_w: int = 30
     guard_sessions: bool = False  # run the grid guard automatically during Saving Sessions you joined (Octopus)
     guard_always: bool = False  # run the grid guard all the time, not only when switched on by hand
     guard_bias_w: int = DEFAULT_GUARD_BIAS  # aim to export this much, so the import reading never goes above 0
@@ -212,6 +214,8 @@ class ControlSettings:
             raise ValueError("Balance interval must be between 7 and 120 days")
         if not 15 <= int(self.pace_margin_min) <= 240:
             raise ValueError("Finish paced charging early by between 15 and 240 minutes")
+        if not 10 <= int(self.trickle_w) <= 100:
+            raise ValueError("Trickle charge must be between 10 and 100 W")
         if not 0 <= int(self.guard_bias_w) <= 300:
             raise ValueError("Grid guard export margin must be between 0 and 300 W")
         if not 0 <= int(self.guard_extra_w) <= 1000:
@@ -227,6 +231,7 @@ class ControlSettings:
                                charge_happy=bool(self.charge_happy),
                                auto_balance=bool(self.auto_balance), balance_days=int(self.balance_days), happy_hours=happy, schedules=schedules,
                                pace_charge=bool(self.pace_charge), pace_margin_min=int(self.pace_margin_min),
+                               trickle_charge=bool(self.trickle_charge), trickle_w=int(self.trickle_w),
                                guard_sessions=bool(self.guard_sessions), guard_always=bool(self.guard_always), guard_bias_w=int(self.guard_bias_w),
                                guard_extra_w=int(self.guard_extra_w), guard_window_min=int(self.guard_window_min))
 
@@ -931,6 +936,11 @@ class Controller:
         action, setpoint, reason, window = decide(settings, windows, snap, now, balance, pace_io)
         self._rate_key = pace_io.get("key") if action == CHARGE and pace_io.get("key") else None
         action, setpoint, reason = self._latch_done(settings, action, setpoint, reason, window, balance)
+        if (settings.trickle_charge and settings.grid_charge and action == HOLD and not guard and window is not None
+                and not window.schedule and reason.startswith("Holding the battery")):
+            # Target reached: a small steady charge covers the battery's own idle use, so the level stays put.
+            action, setpoint = CHARGE, -int(settings.trickle_w)
+            reason = f"Trickle charging at {settings.trickle_w} W to hold the level ({window.why})"
         if guard:
             action, setpoint, reason = self._guard_decide(snap, guard, now)
             window, balance = guard, False

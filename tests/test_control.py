@@ -1011,3 +1011,16 @@ def test_a_held_rate_only_steps_up_when_it_would_miss_the_window():
     assert ok == 1000  # still gets there: untouched
     up = pace_charge(IN, PACE_WINDOW, 20, 80, 5.0, 2500, 45, current_w=300, lock=True)["power"]
     assert up > 300  # would miss the window: one step up
+
+
+def test_trickle_charge_holds_the_level_once_the_target_is_reached():
+    def run(trickle):
+        c = FakeCollector(mode=6, soc=95)
+        c.snapshot = {"soc": 95, "rated_kwh": 10.0, "max_charge_w": 2500}
+        st = {"settings": {"enabled": True, "grid_charge": True, "charge_target_soc": 95, "trickle_charge": trickle}, "state": {}}
+        ctl = Controller(c, load=lambda: st, save_state=lambda s: None, windows=lambda now: [PACE_WINDOW])
+        asyncio.run(ctl.tick(IN))
+        return ctl
+    assert run(False).action == HOLD  # off by default
+    t = run(True)
+    assert t.action == CHARGE and t.last_setpoint == -30
