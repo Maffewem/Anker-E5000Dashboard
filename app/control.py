@@ -447,7 +447,7 @@ def lowered(target: int, room: dict | None) -> int:
 
 def pace_charge(now: datetime, window: Window, soc: float, target: int, rated_kwh: float | None, cap_w: int,
                 margin_min: int, delivery: float | None = None, current_w: int | None = None,
-                settled: bool = False) -> dict | None:
+                settled: bool = False, lock: bool = False) -> dict | None:
     """How to spread a charge over its window so it reaches `target` with time to spare.
 
     The aim is to be done `margin_min` before the window ends (less for a short
@@ -474,6 +474,11 @@ def pace_charge(now: datetime, window: Window, soc: float, target: int, rated_kw
     if target >= 98:
         need_wh *= 1.1  # the last few percent go in slower
     left_h = (deadline - now).total_seconds() / 3600
+
+    if lock and current_w and not window.prices:
+        # The aim hasn't changed since this rate was set: keep it, whatever the live readings say.
+        power = min(current_w, cap_w)
+        return {"power": power, "kind": "even", "finish": now + timedelta(hours=need_wh / power), "deadline": deadline}
 
     def full() -> dict:
         return {"power": cap_w, "kind": "full", "finish": now + timedelta(hours=need_wh / cap_w), "deadline": deadline}
@@ -523,8 +528,11 @@ def _charge(settings: ControlSettings, w: Window, snapshot: dict, now: datetime,
     "current_w" and "tz" going in, and gets the plan under "plan" coming out."""
     plan = None
     if settings.pace_charge and pace is not None and w.source != "override" and not w.happy:
+        key = (w.start, w.end, w.source, target)
+        pace["key"] = key
         plan = pace_charge(now, w, soc, target, snapshot.get("rated_kwh"), cap, settings.pace_margin_min,
-                           pace.get("delivery"), pace.get("current_w"), bool(pace.get("settled")))
+                           pace.get("delivery"), pace.get("current_w"), bool(pace.get("settled")),
+                           lock=pace.get("lock_key") == key)
     if pace is not None:
         pace["plan"] = plan
     if plan is None or plan["kind"] == "full":
@@ -655,6 +663,8 @@ class Controller:
         self.balancing = False
         self.pace: dict | None = None  # the paced charge in progress, for the card
         self._pace_logged: tuple | None = None
+        self._rate_key: tuple | None = None  # (window, target) whose paced rate is being held
+        self._done_key: tuple | None = None  # (window, targets) whose charge already reached its target
         self._setpoint_since = 0.0  # when the setpoint last changed (monotonic)
         self.room: dict | None = None  # room being left for a booked Happy Hour, for the card
         self._room_raw: dict | None = None
@@ -913,7 +923,10 @@ class Controller:
             power = snap.get("battery_w")
             if isinstance(power, (int, float)) and power < 0 and time.monotonic() - self._setpoint_since > 90:
                 pace_io["delivery"] = -power / -self.last_setpoint  # how much of the commanded power it really took
+        pace_io["lock_key"] = self._rate_key
         action, setpoint, reason, window = decide(settings, windows, snap, now, balance, pace_io)
+        self._rate_key = pace_io.get("key") if action == CHARGE and pace_io.get("key") else None
+        action, setpoint, reason = self._latch_done(settings, action, setpoint, reason, window, balance)
         if guard:
             action, setpoint, reason = self._guard_decide(snap, guard, now)
             window, balance = guard, False
@@ -1021,6 +1034,23 @@ class Controller:
         except Exception as err:
             self.last_error = str(err)
             self._note(f"Write failed: {err}")
+
+    def _latch_done(self, settings, action, setpoint, reason, window, balance):
+        """Once a window's charge has reached its target, leave it done until the window ends.
+
+        A level that slips a point or two (house load, a reading wobble) must not start a
+        second charge; only changing the target % makes it check again."""
+        if window is None or window.happy:
+            return action, setpoint, reason
+        key = (window.start, window.end, window.source, settings.charge_target_soc,
+               window.schedule.target_soc if window.schedule else None, balance)
+        if action == HOLD and reason.startswith("Holding the battery"):
+            self._done_key = key
+        elif action == CHARGE and self._done_key == key:
+            return HOLD, 0, f"Holding the battery (target already reached; {window.why})"
+        elif self._done_key and self._done_key[:3] != key[:3]:
+            self._done_key = None
+        return action, setpoint, reason
 
     def _update_pace(self, plan: dict | None, window: Window | None, now: datetime, tz, settings: ControlSettings) -> None:
         if plan is None or window is None:
