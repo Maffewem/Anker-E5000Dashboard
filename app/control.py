@@ -51,6 +51,7 @@ OVERRIDE_MAX_MINUTES = 12 * 60
 MAX_SETPOINT_W = 5000  # no setpoint beyond this either way, whatever the battery reports as its maximum
 PACE_MIN_W = 300  # paced charging doesn't go below this; very low power is inefficient
 PACE_SETTLE_SECONDS = 10 * 60  # after changing the paced power, leave it alone this long unless it's well off pace
+PACE_HEADROOM = 1.1  # aim a little above the exact rate so the setpoint rarely needs raising
 PACE_STEP_W = 100  # paced power moves in steps of this, so the setpoint (and event log) stays calm
 HARD_END_MIN = 10  # a paced charge that has used up its margin still aims to finish this long before the window ends
 DEFAULT_PACE_MARGIN = 45 # minutes before the window ends that a paced charge aims to be done
@@ -466,7 +467,9 @@ def pace_charge(now: datetime, window: Window, soc: float, target: int, rated_kw
         return None
     length = window.end - window.start
     deadline = window.end - min(timedelta(minutes=margin_min), length / 2)
-    eff = min(1.0, max(0.5, delivery)) if delivery else CHARGE_EFFICIENCY
+    # A fixed efficiency, not the live reading: right after a change the battery is still
+    # ramping, so measured delivery looks low and would inflate the need every few minutes.
+    eff = CHARGE_EFFICIENCY
     need_wh = (target - soc) / 100 * rated_kwh * 1000 / eff
     if target >= 98:
         need_wh *= 1.1  # the last few percent go in slower
@@ -502,13 +505,12 @@ def pace_charge(now: datetime, window: Window, soc: float, target: int, rated_kw
         return {"power": cap_w if now_slot else 0, "kind": "cheapest", "finish": max(hi for _, hi, _ in chosen),
                 "deadline": deadline, "price": now_slot[2] if now_slot else None,
                 "next": None if now_slot else min((lo for lo, _, _ in chosen if lo > now), default=None)}
-    power = max(need_wh / left_h, PACE_MIN_W)
+    power = max(need_wh / left_h * PACE_HEADROOM, PACE_MIN_W)
     power = min(cap_w, -(-int(power) // PACE_STEP_W) * PACE_STEP_W)
     # Deadband: a steady rate beats a perfect one. Keep the current setpoint while it
     # is within ~15% under (the margin absorbs it) or ~40% over what's needed.
-    if current_w and (power <= current_w <= power + PACE_STEP_W
-                      or power * 0.85 <= current_w <= power * 1.4
-                      or (settled and current_w >= power * 0.8)):
+    # Set once and hold: only step up when clearly behind (current under 70% of what's now needed).
+    if current_w and (power * 0.7 <= current_w <= power * 1.6 or (settled and current_w >= power * 0.6)):
         power = min(current_w, cap_w)
     return {"power": power, "kind": "even", "finish": now + timedelta(hours=need_wh / power), "deadline": deadline}
 
