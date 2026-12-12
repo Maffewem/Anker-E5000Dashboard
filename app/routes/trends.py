@@ -44,3 +44,32 @@ def trends(period: str = Query("week", pattern="^(day|week|month)$"), count: int
                     "lifetime_days": pb["days"]},
         "health": health(capacity, period, today, count, rated, days),
     }
+
+
+@router.get("/api/efficiency")
+def efficiency(days: int = Query(90, ge=1, le=3660)) -> dict:
+    """Charging efficiency (energy stored / energy charged) by charge power and battery level.
+
+    Measured from the recorded minutes and kept per day, so it can be read again
+    after a setting changes. Needs the battery's rated capacity, so it is empty
+    until the battery has been read once.
+    """
+    from ..efficiency import summarise
+
+    storage: Storage = state.storage
+    rated = state.collectors["battery"].snapshot.get("rated_kwh")
+    if not rated:
+        return {"rated_kwh": None, "overall": None, "by_power": [], "by_soc": [], "days": []}
+    cutoff = (datetime.now(storage.tz).date() - timedelta(days=days)).isoformat()
+    cells = [c for c in storage.efficiency_cells(rated * 1000) if c["day"] >= cutoff]
+    by_day: dict[str, dict] = {}
+    for c in cells:
+        d = by_day.setdefault(c["day"], {"day": c["day"], "charge_wh": 0.0, "stored_wh": 0.0})
+        d["charge_wh"] += c["charge_wh"]
+        d["stored_wh"] += c["stored_wh"]
+    daily = [
+        {"day": d["day"], "charged_kwh": round(d["charge_wh"] / 1000, 2),
+         "efficiency": round(d["stored_wh"] / d["charge_wh"], 3) if d["charge_wh"] >= 1000 else None}
+        for d in by_day.values()
+    ]
+    return {"rated_kwh": rated, **summarise(cells), "days": daily}

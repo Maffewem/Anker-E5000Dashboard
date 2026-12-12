@@ -270,3 +270,14 @@ def test_an_earlier_scaling_up_is_taken_back():
     assert round(sum(r["grid_charge_wh"] for r in rows)) == 9600
     assert round(sum(r["grid_charge_wh"] + r["solar_charge_wh"] for r in rows)) == 48000
     assert s.import_checks()[0]["corrected"] is False
+
+
+def test_efficiency_by_power_band():
+    from app.efficiency import measure_day, summarise
+
+    # 1200 W for 60 minutes puts in 1200 Wh; 10 level points of 10 kWh stores 1000 Wh.
+    rows = [{"ts": i * 60, "soc": 40 + i // 6, "charge_wh": 20.0, "discharge_wh": 0} for i in range(61)]
+    s = summarise(measure_day(rows, 10000))
+    assert [b["band"] for b in s["by_power"]] == ["1000-1500 W"]
+    assert abs(s["overall"] - 0.833) < 0.01
+    assert s["by_soc"][0]["band"] == "0-50%"

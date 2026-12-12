@@ -95,6 +95,19 @@ CREATE TABLE IF NOT EXISTS capacity_days (
     soc_min REAL,
     soc_max REAL
 );
+-- Charging efficiency per local day, per charge power band and level band
+-- (see efficiency.py). Kept for good so it can be tracked as settings change.
+CREATE TABLE IF NOT EXISTS efficiency_days (
+    day TEXT NOT NULL,
+    power_band INTEGER NOT NULL,
+    soc_band INTEGER NOT NULL,
+    charge_wh REAL NOT NULL,
+    stored_wh REAL NOT NULL,
+    minutes INTEGER NOT NULL,
+    PRIMARY KEY (day, power_band, soc_band)
+);
+-- Days already measured for efficiency, including days with no charging.
+CREATE TABLE IF NOT EXISTS efficiency_done (day TEXT PRIMARY KEY, rated_wh REAL);
 -- Smart Meter readings per minute: average power and voltage, plus the
 -- meter's own lifetime import/export counters at the end of the minute.
 CREATE TABLE IF NOT EXISTS meter_minutes (
@@ -562,6 +575,35 @@ class Storage:
                 day += timedelta(days=1)
         with self._lock:
             return [dict(r) for r in self._db.execute("SELECT * FROM capacity_days ORDER BY day")]
+
+    def efficiency_cells(self, rated_wh: float) -> list[dict]:
+        """Charging efficiency cells for every finished day, measuring any not done yet."""
+        from .efficiency import measure_day
+
+        today = datetime.now(self.tz).date()
+        with self._lock:
+            done = {r[0] for r in self._db.execute("SELECT day FROM efficiency_done")}
+            first = self._db.execute("SELECT MIN(ts) FROM minutes").fetchone()[0]
+        if first is not None and rated_wh:
+            day = datetime.fromtimestamp(first, self.tz).date()
+            while day < today:
+                if day.isoformat() not in done:
+                    start, end = self._day_start(day), self._day_start(day + timedelta(days=1))
+                    with self._lock:
+                        rows = self._db.execute(
+                            "SELECT ts, soc, charge_wh, discharge_wh FROM minutes WHERE ts >= ? AND ts < ? AND NOT estimated ORDER BY ts",
+                            (start, end),
+                        ).fetchall()
+                        for c in measure_day(rows, rated_wh):
+                            self._db.execute(
+                                "INSERT OR REPLACE INTO efficiency_days VALUES (?, ?, ?, ?, ?, ?)",
+                                (day.isoformat(), c["power_band"], c["soc_band"], c["charge_wh"], c["stored_wh"], c["minutes"]),
+                            )
+                        self._db.execute("INSERT OR REPLACE INTO efficiency_done VALUES (?, ?)", (day.isoformat(), rated_wh))
+                        self._db.commit()
+                day += timedelta(days=1)
+        with self._lock:
+            return [dict(r) for r in self._db.execute("SELECT * FROM efficiency_days ORDER BY day, power_band, soc_band")]
 
     def _measure_capacity(self, day: date) -> None:
         start, end = self._day_start(day), self._day_start(day + timedelta(days=1))
