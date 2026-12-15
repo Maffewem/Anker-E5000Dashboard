@@ -219,6 +219,14 @@ class Collector:
 
         minute = int(now // 60 * 60)
         if self._bucket and self._bucket.minute != minute:
+            # The interval since the previous sample mostly lies in the minute
+            # just ended: credit that part to it, so energy right at a
+            # half-hour boundary (e.g. the end of a cheap window) is priced in
+            # the half hour it happened in.
+            before = max(0.0, min(seconds, minute - (now - seconds)))
+            if before:
+                self._bucket.add(self.snapshot, before)
+                seconds -= before
             self._write(self._bucket)
             self._bucket = None
         if self._bucket is None:
